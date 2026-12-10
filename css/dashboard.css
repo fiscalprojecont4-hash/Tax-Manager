@@ -1741,3 +1741,22 @@ html, body {
   .ap-prog-topo { flex-direction: column; gap: 0.1rem; }
   .ap-prog-num { white-space: normal; }
 }
+
+/* Painel AM PRO · visão do gestor geral (analistas comparados) */
+.ap-an-eq { font-weight: 400; opacity: 0.8; }
+.ap-barra-dupla { display: flex; }
+.ap-barra-dupla span { border-radius: 0; }
+.ap-barra-dupla .ap-fora { background: #fde68a; }
+.ap-hero .ap-an-det { margin: 0.2rem 0 0; font-size: 0.75rem; opacity: 0.85; max-width: none; }
+.ap-leg { display: inline-flex; align-items: center; gap: 0.35rem; margin-right: 1rem; }
+.ap-leg i { width: 10px; height: 10px; border-radius: 3px; background: #fff; display: inline-block; }
+.ap-leg i.ap-fora { background: #fde68a; }
+.ap-mx-wrap { overflow-x: auto; }
+.ap-mx { width: 100%; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.ap-mx th { font-weight: 600; text-align: right; padding: 0.25rem 0.4rem; opacity: 0.85; white-space: nowrap; }
+.ap-mx th:first-child { text-align: left; }
+.ap-mx td { padding: 0.3rem 0.4rem; border-top: 1px solid rgba(255,255,255,0.18); text-align: right; white-space: nowrap; }
+.ap-mx td:first-child { text-align: left; font-weight: 600; white-space: normal; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
+.ap-mx-cel { display: inline-block; min-width: 3.2em; padding: 0.05rem 0.4rem; border-radius: 6px; background: rgba(255,255,255, calc(var(--p) * 0.0035 + 0.06)); }
+.ap-mx small { display: block; opacity: 0.75; font-size: 0.68rem; }
+.ap-mx-na { opacity: 0.5; }

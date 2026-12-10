@@ -1,4 +1,5 @@
 import { instalarAtualizacaoAmpro } from './ampro-refresh.js';
+import { contextoEquipe } from './tarefas-db.js';
 // Painel AM PRO no dashboard: lê o espelho gravado pela integração (ampro_obrigacoes) via RPC.
 // O isolamento por equipe vem do RLS: analista vê só a sua equipe; gestor/admin vê todas.
 // Cada pessoa escolhe a métrica de cada bloco (botão direito ou botão ⋯); a escolha fica salva neste navegador.
@@ -32,6 +33,50 @@ export function porMembro(linhas) {
     m.set(l.membro, x);
   }
   return [...m.values()].filter(x => x.aplicaveis > 0 || x.concluidas > 0);
+}
+
+// ---------- visão do gestor geral: os analistas no lugar dos membros ----------
+const nomeCurto = (e) => String(e?.nome || '').replace(/^Equipe\s+/i, '');
+/** Rótulo do analista de uma equipe ("Jhonathan"), ou o nome curto da equipe se ela não tiver analista com login. */
+export function rotuloAnalista(equipe) {
+  return (equipe?.analistas || []).map(a => a.nome).join(', ') || nomeCurto(equipe) || 'Equipe';
+}
+
+/** Soma as linhas de ampro_por_membro por equipe: uma linha por analista, na ordem das equipes. */
+export function porAnalista(linhas, equipes) {
+  return equipes.map((e) => {
+    const x = { equipe_id: e.id, membro: rotuloAnalista(e), equipe: nomeCurto(e), aplicaveis: 0, concluidas: 0, no_prazo: 0, fora_prazo: 0, atrasadas: 0 };
+    for (const l of linhas) if (l.equipe_id === e.id) for (const k of ['aplicaveis', 'concluidas', 'no_prazo', 'fora_prazo', 'atrasadas']) x[k] += l[k] || 0;
+    return x;
+  });
+}
+
+/** Obrigação × equipe a partir das linhas cruas de ampro_obrigacoes. Ordena pelas obrigações com mais itens aplicáveis. */
+export function matrizObrigacoes(linhas, equipes) {
+  const m = new Map();
+  for (const o of linhas) {
+    if (o.status === 'not_applicable') continue;
+    const nome = (o.tarefa_nome || '').trim() || (o.tarefa_chave || '').trim() || 'Sem nome';
+    const lin = m.get(nome) || { obrigacao: nome, total: 0, por: Object.fromEntries(equipes.map(e => [e.id, { aplicaveis: 0, concluidas: 0 }])) };
+    const c = lin.por[o.equipe_id];
+    if (!c) continue;
+    c.aplicaveis++; lin.total++;
+    if (o.status === 'done') c.concluidas++;
+    m.set(nome, lin);
+  }
+  return [...m.values()].sort((a, b) => b.total - a.total || a.obrigacao.localeCompare(b.obrigacao, 'pt-BR'));
+}
+
+async function lerObrigacoesDoCiclo(supabase, ciclo) {
+  const out = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await supabase.from('ampro_obrigacoes').select('equipe_id,tarefa_nome,tarefa_chave,status')
+      .eq('ciclo', ciclo).order('equipe_id').order('externo_id').range(de, de + 999);
+    if (error) throw error;
+    out.push(...data);
+    if (data.length < 1000) break;
+  }
+  return out;
 }
 
 // Métricas que podem ocupar um bloco. Cada uma devolve { valor, sub, rotulo } a partir do estado carregado.
@@ -77,7 +122,7 @@ export const METRICAS = {
 };
 const PADRAO = { s1: 'concluidas', s4: 'sync', s2: 'risco', s3: 'meta', hero: 'geral' };
 
-const estado = { dados: null, escolhas: { ...PADRAO }, top: 3, supabase: null, chave: 'tm.ap.escolhas', ligado: false, heroVista: 0, timer: null };
+const estado = { gestor: null, nViews: 2, dados: null, escolhas: { ...PADRAO }, top: 3, supabase: null, chave: 'tm.ap.escolhas', ligado: false, heroVista: 0, timer: null };
 
 function lerEscolhas() {
   try {
@@ -136,6 +181,40 @@ function pintarProgresso(lista) {
   $('apProgMais').textContent = lista.length > 6 ? `+ ${lista.length - 6} ${lista.length - 6 === 1 ? 'obrigação' : 'obrigações'}` : '';
 }
 
+function pintarAnalistas(lista) {
+  const ul = $('apProgresso');
+  if (!lista.length) { ul.innerHTML = '<li class="ap-prog-vazio">Sem obrigações neste ciclo.</li>'; return; }
+  const p = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+  ul.innerHTML = lista.map((x) => {
+    const pct = p(x.concluidas, x.aplicaveis);
+    const semData = Math.max(0, x.concluidas - x.no_prazo - x.fora_prazo); // concluída sem data para medir o prazo: conta como no prazo na barra
+    const pendentes = Math.max(0, x.aplicaveis - x.concluidas);
+    return `<li><div class="ap-prog-topo"><span class="ap-prog-nome" title="${html(x.membro)} · ${html(x.equipe)}">${html(x.membro)} <span class="ap-an-eq">· ${html(x.equipe)}</span></span>
+      <span class="ap-prog-num">${n(x.concluidas)}/${n(x.aplicaveis)} · ${pct}%${x.atrasadas ? ` · <b>${n(x.atrasadas)} em atraso</b>` : ''}</span></div>
+      <div class="ap-barra ap-barra-dupla" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${html(x.membro)}">
+        <span style="width:${p(x.no_prazo + semData, x.aplicaveis)}%"></span><span class="ap-fora" style="width:${p(x.fora_prazo, x.aplicaveis)}%"></span></div>
+      <p class="ap-an-det">${n(x.no_prazo + semData)} no prazo · ${n(x.fora_prazo)} fora do prazo · ${n(pendentes)} pendentes</p></li>`;
+  }).join('');
+  $('apProgMais').innerHTML = '<span class="ap-leg"><i></i>Entregue no prazo</span><span class="ap-leg"><i class="ap-fora"></i>Entregue fora do prazo</span>';
+}
+
+function pintarMatriz(linhas) {
+  const t = $('apMatriz');
+  if (!t) return;
+  const eqs = estado.gestor.equipes;
+  if (!linhas) { t.innerHTML = '<tr><td class="ap-prog-vazio">Não foi possível ler as obrigações.</td></tr>'; $('apMxMais').textContent = ''; return; }
+  if (!linhas.length) { t.innerHTML = '<tr><td class="ap-prog-vazio">Sem obrigações neste ciclo.</td></tr>'; $('apMxMais').textContent = ''; return; }
+  const MAX = 5;
+  t.innerHTML = `<thead><tr><th>Obrigação</th>${eqs.map(e => `<th title="${html(e.nome)}">${html(rotuloAnalista(e))}</th>`).join('')}</tr></thead><tbody>` +
+    linhas.slice(0, MAX).map(l => `<tr><td title="${html(l.obrigacao)}">${html(l.obrigacao)}</td>${eqs.map((e) => {
+      const c = l.por[e.id];
+      if (!c.aplicaveis) return '<td class="ap-mx-na">—</td>';
+      const pct = Math.round((c.concluidas / c.aplicaveis) * 100);
+      return `<td><span class="ap-mx-cel" style="--p:${pct}">${pct}%</span><small>${n(c.concluidas)}/${n(c.aplicaveis)}</small></td>`;
+    }).join('')}</tr>`).join('') + '</tbody>';
+  $('apMxMais').textContent = linhas.length > MAX ? `+ ${linhas.length - MAX} ${linhas.length - MAX === 1 ? 'obrigação' : 'obrigações'}` : '';
+}
+
 function pintar() {
   const d = estado.dados;
   if (!d) return;
@@ -145,7 +224,7 @@ function pintar() {
   $('apIntro').hidden = !geral;
   $('apHeroMetrica').hidden = geral;
   if (!geral) pintarBloco($('apHeroMetrica'), METRICAS[estado.escolhas.hero].calc(d));
-  pintarProgresso(d.obrigacoes);
+  if (estado.gestor) { pintarAnalistas(d.analistas); pintarMatriz(d.matriz); } else pintarProgresso(d.obrigacoes);
 }
 
 function vazio(msg, tag) {
@@ -155,6 +234,7 @@ function vazio(msg, tag) {
   document.querySelectorAll('.ap-slot').forEach((el) => pintarBloco(el, { valor: '—', sub: estado.escolhas[el.dataset.slot] === 'sync' ? msg : '', rotulo: METRICAS[estado.escolhas[el.dataset.slot]].nome }));
   $('apProgresso').innerHTML = `<li class="ap-prog-vazio">${html(msg)}</li>`;
   $('apProgMais').textContent = '';
+  if ($('apMatriz')) { $('apMatriz').innerHTML = `<tr><td class="ap-prog-vazio">${html(msg)}</td></tr>`; $('apMxMais').textContent = ''; }
 }
 
 async function atualizar() {
@@ -190,6 +270,15 @@ async function atualizar() {
     if (!r.data?.length) { vazio('Sem dados para este ciclo.', 'AM PRO · sem dados no ciclo'); return; }
     estado.dados = { top: estado.top, t: consolidar(r.data), membros: m.error ? [] : porMembro(m.data || []), obrigacoes: o.error ? [] : (o.data || []),
       equipesTxt: r.data.map((l) => `${l.equipe_nome}: ${l.concluidas}/${l.aplicaveis}`).join(' · ') };
+    if (estado.gestor) {
+      // gestor geral: os analistas ocupam o lugar dos membros (progresso, ranking e "quem mais entregou")
+      const eqs = estado.gestor.equipes;
+      estado.dados.analistas = m.error ? [] : porAnalista(m.data || [], eqs).filter(x => x.aplicaveis > 0 || x.concluidas > 0);
+      estado.dados.membros = estado.dados.analistas;
+      estado.dados.equipesTxt = r.data.map((l) => `${rotuloAnalista(eqs.find(e => e.id === l.equipe_id)) || l.equipe_nome}: ${l.concluidas}/${l.aplicaveis}`).join(' · ');
+      try { estado.dados.matriz = matrizObrigacoes(await lerObrigacoesDoCiclo(supabase, ciclo), eqs); }
+      catch (e) { console.warn('AM PRO painel (matriz):', e?.message || e); estado.dados.matriz = null; }
+    }
     $('apTag').textContent = `AM PRO · conectado${aguardando}`;
     $('apDot')?.classList.add('ap-on');
     pintar();
@@ -259,7 +348,7 @@ function mostrarVista(i) {
 function reiniciarGiro() {
   clearInterval(estado.timer);
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  estado.timer = setInterval(() => mostrarVista((estado.heroVista + 1) % 2), TROCA_DO_HERO_MS);
+  estado.timer = setInterval(() => mostrarVista((estado.heroVista + 1) % estado.nViews), TROCA_DO_HERO_MS);
 }
 function instalarHero() {
   const hero = $('apHero');
@@ -271,6 +360,21 @@ function instalarHero() {
   mostrarVista(0); reiniciarGiro();
 }
 
+// Gestor geral: o 2º quadro vira "Progresso por analista" e entra um 3º, "Obrigações por analista".
+function prepararGestor(ctx) {
+  estado.gestor = ctx;
+  estado.nViews = 3;
+  const hero = $('apHero');
+  const prog = hero.querySelector('.ap-view:nth-child(2) .ap-prog h3');
+  if (prog) prog.textContent = 'Progresso por analista';
+  hero.querySelector('.ap-views').insertAdjacentHTML('beforeend',
+    '<div class="ap-view" aria-hidden="true"><div class="ap-prog"><h3>Obrigações por analista</h3>' +
+    '<div class="ap-mx-wrap"><table class="ap-mx" id="apMatriz"></table></div><p class="ap-prog-mais" id="apMxMais"></p></div></div>');
+  const dots = hero.querySelector('.ap-dots');
+  dots.children[1]?.setAttribute('aria-label', 'Progresso por analista');
+  dots.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Obrigações por analista" aria-current="false"></button>');
+}
+
 export async function carregarPainelAmPro(supabase) {
   if (!$('apHero') || estado.ligado) return;
   estado.ligado = true;
@@ -279,6 +383,10 @@ export async function carregarPainelAmPro(supabase) {
     const { data: { session } } = await supabase.auth.getSession();
     if (session?.user?.id) estado.chave = `tm.ap.escolhas.${session.user.id}`;
   } catch { /* usa a chave genérica */ }
+  try {
+    const ctx = await contextoEquipe(supabase);
+    if (ctx?.gestorGeral) prepararGestor(ctx);
+  } catch (e) { console.warn('AM PRO painel: equipe do usuário indisponível', e?.message || e); }
   lerEscolhas();
   instalarMenus();
   instalarHero();

@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/tarefas.css?v=20261013b" />
+  <link rel="stylesheet" href="css/tarefas.css?v=20261210a" />
   <link rel="stylesheet" href="css/seletor-empresa.css" />
 </head>
 <body>
@@ -115,6 +115,8 @@
     </div>
     <input type="file" id="importFile" accept=".csv,text/csv" hidden />
 
+    <div class="gestor-cards" id="gestorCards" hidden></div>
+
     <div class="kpi-wrap" id="kpiWrap" hidden>
       <div class="kpi-row" id="kpiRow"></div>
     </div>
@@ -124,6 +126,7 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input type="search" id="fltSearch" placeholder="Buscar tarefa, cliente ou responsável…" aria-label="Buscar" />
       </div>
+      <div id="msAnalista" hidden></div>
       <div id="msTipo"></div>
       <div id="msPrioridade"></div>
       <div id="msStatus"></div>
@@ -140,6 +143,7 @@
           <tr>
             <th class="col-check"><input type="checkbox" class="row-check" id="selAll" aria-label="Selecionar todas" /></th>
             <th>Tarefa</th>
+            <th id="thAnalista" hidden>Analista</th>
             <th>Tipo</th>
             <th>Prioridade</th>
             <th>Status</th>
@@ -168,6 +172,10 @@
       <button type="button" class="side-panel-close" id="panelClose" aria-label="Fechar">✕</button>
     </div>
     <div class="side-panel-body">
+      <div class="form-row" id="rowEquipe" hidden>
+        <label for="fEquipe">Para qual analista</label>
+        <select id="fEquipe"></select>
+      </div>
       <div class="form-row">
         <label for="fTarefa">Tarefa</label>
         <textarea id="fTarefa" placeholder="Descreva a tarefa..."></textarea>
@@ -263,7 +271,7 @@
     import { STATUS_ORDER, STATUS_LABEL, STATUS_OCULTOS, statusVisivel, esc, norm, fmtBR, downloadFile, csvCell,
              createMultiSelect, abrirStatusMenu, statusPillHtml } from './js/lista-ui.js';
     import { gerarPdf } from './js/relatorio-pdf.js';
-    import { contextoEquipe, criarSincronizador, sincronizarTarefas, resolverDelegado, SEM_DELEGADO } from './js/tarefas-db.js';
+    import { contextoEquipe, criarSincronizador, sincronizarTarefas, resolverDelegado, membrosDaEquipe, SEM_DELEGADO } from './js/tarefas-db.js';
     import { gravar } from './js/dados-teste.js';
     import { instalarRelatoriosNoSino } from './js/relatorio-diario.js';
     import { emailsValidos, emailDoPerfil, enviarEmail } from './js/enviar-email.js';
@@ -437,8 +445,24 @@
       console.error(e);
       erroInicial = 'Não foi possível carregar as tarefas do banco. Recarregue a página.';
     }
-    if (ctx) {
+    // Gestor geral: vê e cria tarefas de todas as equipes que gere (blocos por analista, coluna e filtro "Analista").
+    const GESTOR = !!ctx?.gestorGeral;
+    const EQUIPES = ctx?.equipes || [];
+    const nomeCurtoEquipe = (e) => (e?.nome || '').replace(/^Equipe\s+/i, '');
+    const analistaDe = (e) => (e?.analistas || []).map(a => a.nome).join(', ') || nomeCurtoEquipe(e);
+    const equipePorId = (id) => EQUIPES.find(e => e.id === id);
+    const rotuloEquipe = (id) => { const e = equipePorId(id); return e ? `${analistaDe(e)} · ${nomeCurtoEquipe(e)}` : ''; };
+    if (GESTOR) {
+      document.getElementById('thAnalista').hidden = false;
+      document.getElementById('msAnalista').hidden = false;
+      document.getElementById('gestorCards').hidden = false;
+      document.getElementById('rowEquipe').hidden = false;
+      document.getElementById('fEquipe').innerHTML = '<option value="">Escolha o analista…</option>' +
+        EQUIPES.map(e => `<option value="${esc(e.id)}">${esc(analistaDe(e))} · ${esc(e.nome)}</option>`).join('');
+    } else {
+      document.getElementById('msAnalista').remove();
     }
+    const NCOLS = GESTOR ? 11 : 10;
     let pendentes = 0;
     function enviarAoBanco() {
       if (!sync) return;
@@ -451,7 +475,7 @@
     }
 
     let editingId = null;
-    const filters = { q: '', tipo: [], prioridade: [], status: [], empresa: [], delegado: [], prazo: [] };
+    const filters = { q: '', analista: [], tipo: [], prioridade: [], status: [], empresa: [], delegado: [], prazo: [] };
     const selected = new Set();
 
     const PRIORIDADE_LABEL = { critica: 'Crítica', alta: 'Alta', normal: 'Normal', baixa: 'Melhoria' };
@@ -481,7 +505,8 @@
     }
 
     function matches(t) {
-      if (filters.q && !norm(`${t.tarefa} ${t.empresa} ${t.requerente} ${t.delegadoPara}`).includes(norm(filters.q))) return false;
+      if (filters.q && !norm(`${t.tarefa} ${t.empresa} ${t.requerente} ${t.delegadoPara} ${GESTOR ? rotuloEquipe(t.equipeId) : ''}`).includes(norm(filters.q))) return false;
+      if (filters.analista.length && !filters.analista.includes(t.equipeId)) return false;
       if (!statusVisivel(t.status, filters.status)) return false;
       if (filters.tipo.length && !filters.tipo.includes(t.tipo)) return false;
       if (filters.prioridade.length && !filters.prioridade.includes(t.prioridade)) return false;
@@ -557,6 +582,8 @@
     // ---------- filtros (multisseleção) ----------
 
     const ms = {
+      ...(GESTOR ? { analista: createMultiSelect(document.getElementById('msAnalista'), { rotuloTodos: 'Todo analista', rotuloCurto: 'Analista',
+        options: EQUIPES.map(e => ({ value: e.id, label: `${analistaDe(e)} · ${nomeCurtoEquipe(e)}` })), onChange: v => setFilter('analista', v) }) } : {}),
       tipo: createMultiSelect(document.getElementById('msTipo'), { rotuloTodos: 'Todos os tipos', rotuloCurto: 'Tipo',
         options: Object.entries(TIPO_LABEL).map(([value, label]) => ({ value, label })), onChange: v => setFilter('tipo', v) }),
       prioridade: createMultiSelect(document.getElementById('msPrioridade'), { rotuloTodos: 'Toda prioridade', rotuloCurto: 'Prioridade',
@@ -588,10 +615,10 @@
     document.getElementById('fltSearch').addEventListener('input', (e) => { filters.q = e.target.value; render(); });
 
     function filtrosAtivos() {
-      return !!filters.q || ['tipo', 'prioridade', 'status', 'empresa', 'delegado', 'prazo'].some(k => filters[k].length);
+      return !!filters.q || ['analista', 'tipo', 'prioridade', 'status', 'empresa', 'delegado', 'prazo'].some(k => filters[k].length);
     }
     function descricaoFiltros() {
-      const nomes = { tipo: ['Tipo', v => TIPO_LABEL[v]], prioridade: ['Prioridade', v => PRIORIDADE_LABEL[v]], status: ['Status', v => STATUS_LABEL[v]],
+      const nomes = { analista: ['Analista', v => rotuloEquipe(v)], tipo: ['Tipo', v => TIPO_LABEL[v]], prioridade: ['Prioridade', v => PRIORIDADE_LABEL[v]], status: ['Status', v => STATUS_LABEL[v]],
                       empresa: ['Empresa', v => v], delegado: ['Delegado', v => v], prazo: ['Prazo', v => PRAZO_LABEL[v]] };
       const partes = [];
       if (filters.q) partes.push(`Busca: "${filters.q}"`);
@@ -659,6 +686,7 @@
         <tr data-id="${esc(t.id)}" class="${classe}" style="--row-accent:${PRIORIDADE_FAIXA[t.prioridade]}">
           <td class="col-check"><input type="checkbox" class="row-check" data-sel aria-label="Selecionar tarefa" ${selected.has(t.id) ? 'checked' : ''} /></td>
           <td class="col-main">${esc(t.tarefa)}</td>
+          ${GESTOR ? `<td data-label="Analista"><span class="analista-tag">${esc(analistaDe(equipePorId(t.equipeId)))}<span class="muted"> · ${esc(nomeCurtoEquipe(equipePorId(t.equipeId)))}</span></span></td>` : ''}
           <td data-label="Tipo"><span class="dot-label" style="--dot:${TIPO_COR[t.tipo]}">${TIPO_LABEL[t.tipo]}</span></td>
           <td data-label="Prioridade"><span class="badge ${PRIORIDADE_BADGE[t.prioridade]}">${PRIORIDADE_LABEL[t.prioridade]}</span></td>
           <td data-label="Status">${statusPillHtml(t.status)}</td>
@@ -709,7 +737,7 @@
     const EXIGE_MOTIVO = ['impedimento', 'cancelada'];
     const pad2 = (n) => String(n).padStart(2, '0');
     const dataHoraBR = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()} às ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
-    const nomeUsuario = () => (ctx?.analistas || []).find(a => a.id === ctx.usuarioId)?.nome || '';
+    const nomeUsuario = () => (ctx?.analistas || []).find(a => a.id === ctx.usuarioId)?.nome || (GESTOR ? 'Gestor' : '');
     function registrarStatus(t, status, motivo) {
       (t.historico = Array.isArray(t.historico) ? t.historico : []).push({ status, em: new Date().toISOString(), por: nomeUsuario(), ...(motivo ? { motivo } : {}) });
     }
@@ -752,6 +780,7 @@
       enviarAoBanco();
       refreshDynamicOptions();
       renderKpis();
+      renderGestorCards();
       document.getElementById('btnLimpar').hidden = !filtrosAtivos();
       const list = visibleTasks();
       const body = document.getElementById('taskRows');
@@ -763,7 +792,7 @@
           atual = g;
           const qtd = list.filter(x => grupoDe(x) === g).length;
           const nome = GRUPOS.find(([k]) => k === g)[1];
-          html += `<tr class="group-row${g === 'atrasadas' ? ' overdue' : ''}"><td colspan="10">${nome}<span class="count">${qtd}</span></td></tr>`;
+          html += `<tr class="group-row${g === 'atrasadas' ? ' overdue' : ''}"><td colspan="${NCOLS}">${nome}<span class="count">${qtd}</span></td></tr>`;
         }
         html += rowHtml(t);
       });
@@ -771,6 +800,58 @@
       document.getElementById('taskEmpty').hidden = list.length > 0;
       document.getElementById('taskTable').hidden = list.length === 0;
       updateNote(list);
+    }
+
+    // ---------- blocos por analista (só gestor geral) ----------
+    const extrasEquipe = {}; // equipeId -> { obrTotal, obrFeitas, validacoes }
+    function renderGestorCards() {
+      if (!GESTOR) return;
+      const host = document.getElementById('gestorCards');
+      host.innerHTML = EQUIPES.map(e => {
+        const abertas = tasks.filter(t => t.equipeId === e.id && ABERTA(t));
+        const atrasadas = abertas.filter(t => t.prazo < today).length;
+        const hoje = abertas.filter(t => t.prazo === today).length;
+        const x = extrasEquipe[e.id];
+        const ativo = filters.analista.length === 1 && filters.analista[0] === e.id;
+        const pct = x && x.obrTotal ? Math.round((x.obrFeitas / x.obrTotal) * 100) : 0;
+        const obr = x && x.obrTotal != null
+          ? `<div class="gc-bar"><i style="width:${pct}%"></i></div><div class="gc-bar-txt">Obrigações do mês: ${x.obrFeitas} de ${x.obrTotal} entregues (${pct}%)</div>`
+          : '<div class="gc-bar-txt">Obrigações do mês: sem dados do AM PRO</div>';
+        return `<button type="button" class="gc-card${ativo ? ' on' : ''}" data-equipe="${esc(e.id)}" aria-pressed="${ativo}">
+          <span class="gc-nome">${esc(analistaDe(e))}</span><span class="gc-equipe">${esc(e.nome)}</span>
+          <span class="gc-nums">
+            <span><b>${abertas.length}</b>tarefas abertas</span>
+            <span class="gc-late"><b>${atrasadas}</b>atrasadas</span>
+            <span><b>${hoje}</b>vencem hoje</span>
+            <span><b>${x?.validacoes ?? '—'}</b>validações abertas</span>
+          </span>${obr}</button>`;
+      }).join('');
+    }
+    if (GESTOR) {
+      document.getElementById('gestorCards').addEventListener('click', (e) => {
+        const c = e.target.closest('[data-equipe]');
+        if (!c) return;
+        const id = c.dataset.equipe;
+        setFilter('analista', filters.analista.length === 1 && filters.analista[0] === id ? [] : [id]);
+      });
+    }
+    // Obrigações do AM PRO (mês atual, ou o último recebido) e validações em aberto, por equipe.
+    async function carregarExtrasEquipe() {
+      if (!GESTOR) return;
+      const ids = EQUIPES.map(e => e.id);
+      try {
+        let { data, error } = await supabase.rpc('ampro_resumo', { p_ciclo: today.slice(0, 7) });
+        if (!error && !data?.length) ({ data, error } = await supabase.rpc('ampro_resumo', { p_ciclo: null }));
+        if (error) throw error;
+        ids.forEach(id => { const r = (data || []).find(x => x.equipe_id === id); extrasEquipe[id] = { ...extrasEquipe[id], obrTotal: r ? r.aplicaveis : null, obrFeitas: r ? r.concluidas : 0 }; });
+      } catch (e) { console.warn('Resumo do AM PRO indisponível:', e?.message || e); }
+      try {
+        const { data, error } = await supabase.from('dados_equipe').select('equipe_id,status:dados->>status')
+          .eq('colecao', 'validacoes').in('equipe_id', ids).range(0, 4999);
+        if (error) throw error;
+        ids.forEach(id => { extrasEquipe[id] = { ...extrasEquipe[id], validacoes: (data || []).filter(v => v.equipe_id === id && !STATUS_OCULTOS.includes(v.status)).length }; });
+      } catch (e) { console.warn('Validações indisponíveis:', e?.message || e); }
+      renderGestorCards();
     }
 
     // Seleção múltipla só aparece quando ativada no menu Ações.
@@ -831,12 +912,12 @@
       return sel.length ? sel : list;
     }
 
-    const CSV_COLUNAS = ['Tarefa', 'Tipo', 'Prioridade', 'Status', 'Empresa', 'Requerente', 'Delegado', 'Prazo', 'Data de criação'];
+    const CSV_COLUNAS = ['Tarefa', ...(GESTOR ? ['Analista'] : []), 'Tipo', 'Prioridade', 'Status', 'Empresa', 'Requerente', 'Delegado', 'Prazo', 'Data de criação'];
 
     // Ponto e vírgula + BOM: abre direto no Excel em português.
     function toCsv(list) {
       const linhas = [CSV_COLUNAS.join(';')];
-      list.forEach(t => linhas.push([t.tarefa, TIPO_LABEL[t.tipo], PRIORIDADE_LABEL[t.prioridade], STATUS_LABEL[t.status],
+      list.forEach(t => linhas.push([t.tarefa, ...(GESTOR ? [rotuloEquipe(t.equipeId)] : []), TIPO_LABEL[t.tipo], PRIORIDADE_LABEL[t.prioridade], STATUS_LABEL[t.status],
         t.empresa, t.requerente || '', t.delegadoPara === SEM_DELEGADO ? '' : t.delegadoPara, fmtBR(t.prazo), fmtBR(t.criadoEm)].map(csvCell).join(';')));
       return '\uFEFF' + linhas.join('\r\n');
     }
@@ -901,10 +982,11 @@
                    { label: 'Críticas em aberto', valor: list.filter(t => ABERTA(t) && t.prioridade === 'critica').length },
                    { label: 'Vencidas', valor: list.filter(taskIsOverdue).length }],
           filtros,
-          colunas: ['Tarefa', 'Tipo', 'Prioridade', 'Status', 'Empresa', 'Requerente', 'Delegado', 'Prazo', 'Criada em'],
-          linhas: list.map(t => [t.tarefa, TIPO_LABEL[t.tipo], PRIORIDADE_LABEL[t.prioridade], STATUS_LABEL[t.status], t.empresa, t.requerente || '-',
+          colunas: ['Tarefa', ...(GESTOR ? ['Analista'] : []), 'Tipo', 'Prioridade', 'Status', 'Empresa', 'Requerente', 'Delegado', 'Prazo', 'Criada em'],
+          linhas: list.map(t => [t.tarefa, ...(GESTOR ? [rotuloEquipe(t.equipeId)] : []), TIPO_LABEL[t.tipo], PRIORIDADE_LABEL[t.prioridade], STATUS_LABEL[t.status], t.empresa, t.requerente || '-',
                                  t.delegadoPara === SEM_DELEGADO ? '-' : t.delegadoPara, fmtBR(t.prazo) + (taskIsOverdue(t) ? ' (vencido)' : ''), fmtBR(t.criadoEm)]),
-          estilosColunas: { 0: { cellWidth: 60 }, 1: { cellWidth: 22 }, 2: { cellWidth: 20 }, 3: { cellWidth: 24 }, 4: { cellWidth: 44 }, 7: { cellWidth: 28 }, 8: { cellWidth: 20 } },
+          estilosColunas: GESTOR ? { 0: { cellWidth: 52 }, 1: { cellWidth: 26 }, 2: { cellWidth: 22 }, 3: { cellWidth: 18 }, 4: { cellWidth: 22 }, 5: { cellWidth: 38 }, 8: { cellWidth: 26 }, 9: { cellWidth: 20 } }
+                               : { 0: { cellWidth: 60 }, 1: { cellWidth: 22 }, 2: { cellWidth: 20 }, 3: { cellWidth: 24 }, 4: { cellWidth: 44 }, 7: { cellWidth: 28 }, 8: { cellWidth: 20 } },
         });
         flash('PDF gerado.');
       } catch (err) {
@@ -968,19 +1050,22 @@
       const iTipo = col('tipo'), iPri = col('prioridade'), iSta = col('status'), iEmp = col('empresa'), iReq = col('requerente'),
             iDel = col('delegado'), iPrazo = col('prazo'), iCri = col('data de criacao');
       const val = (l, i) => (i >= 0 ? String(l[i] ?? '').trim().replace(/^'(?=[=+\-@])/, '') : '');
+      // gestor geral: importa para o analista escolhido no filtro (um só)
+      const equipeImport = GESTOR ? (filters.analista.length === 1 ? filters.analista[0] : '') : ctx?.equipeId;
+      if (GESTOR && !equipeImport) return { ok: 0, ignoradas: 0, erro: 'Escolha um analista (clique no bloco dele) antes de importar: as tarefas vão para a equipe dele.' };
       let ok = 0, ignoradas = 0;
       linhas.slice(1, 2001).forEach(l => {
         const titulo = val(l, iTarefa);
         if (!titulo) { ignoradas++; return; }
         tasks.push({
-          id: nextId(), tarefa: titulo,
+          id: nextId(), equipeId: equipeImport, tarefa: titulo,
           tipo: pelaLabel(TIPO_LABEL, val(l, iTipo), 'operacional'),
           prioridade: pelaLabel(PRIORIDADE_LABEL, val(l, iPri), 'normal'),
           status: pelaLabel(STATUS_LABEL, val(l, iSta), 'pendente'),
           // planilhas antigas traziam a empresa na coluna "Requerente"
           empresa: val(l, iEmp) || (iEmp < 0 ? val(l, iReq) : '') || 'Interno',
           requerente: iEmp < 0 ? '' : val(l, iReq),
-          delegadoPara: ctx ? resolverDelegado(ctx, val(l, iDel)) : SEM_DELEGADO,
+          delegadoPara: ctx ? resolverDelegado(ctx, val(l, iDel), equipeImport) : SEM_DELEGADO,
           prazo: parseData(val(l, iPrazo)) || today,
           criadoEm: parseData(val(l, iCri)) || today,
           observacoes: '', notificar: '', historico: [],
@@ -1019,7 +1104,9 @@
     const fRequerente = document.getElementById('fRequerente');
     const fEmpresa = criarSeletorEmpresa(document.getElementById('fEmpresa'), { empresas: () => empresasCadastradas(), semEmpresa: 'Interno', placeholder: 'Buscar por nome ou CNPJ' });
     const fPrazo = document.getElementById('fPrazo');
-    const seDelegado = criarSeletorPessoa(document.getElementById('fDelegado'), { pessoas: () => (ctx ? ctx.membros : []).map(m => m.nome), semPessoa: '', placeholder: 'Escolher quem vai executar (opcional)', vazioSub: 'Sem delegado' });
+    const fEquipe = document.getElementById('fEquipe');
+    const equipeDoPainel = () => (GESTOR ? fEquipe.value : ctx?.equipeId) || '';
+    const seDelegado = criarSeletorPessoa(document.getElementById('fDelegado'), { pessoas: () => (ctx ? (GESTOR && !equipeDoPainel() ? [] : membrosDaEquipe(ctx, equipeDoPainel())) : []).map(m => m.nome), semPessoa: '', placeholder: 'Escolher quem vai executar (opcional)', vazioSub: 'Sem delegado' });
     const fDelegado = { get value() { return seDelegado.valor(); }, set value(v) { seDelegado.definir(v === SEM_DELEGADO ? '' : v); } };
     const fObservacoes = document.getElementById('fObservacoes');
     const fNotificar = document.getElementById('fNotificar');
@@ -1040,6 +1127,7 @@
       fDelegado.value = t.delegadoPara;
       fObservacoes.value = t.observacoes || '';
       fNotificar.value = t.notificar || '';
+      if (GESTOR) { fEquipe.value = t.equipeId || ''; fEquipe.disabled = true; }
       pintarHistorico(t);
       show();
     }
@@ -1059,6 +1147,7 @@
       fDelegado.value = '';
       fObservacoes.value = '';
       fNotificar.value = '';
+      if (GESTOR) { fEquipe.disabled = false; fEquipe.value = filters.analista.length === 1 ? filters.analista[0] : ''; }
       pintarHistorico(null);
       show();
     }
@@ -1066,8 +1155,10 @@
     function show() {
       taskPanel.classList.add('open');
       panelBackdrop.classList.add('open');
-      fTarefa.focus();
+      if (GESTOR && !fEquipe.value) fEquipe.focus(); else fTarefa.focus();
     }
+    // trocar o analista limpa o delegado, que precisa ser da equipe escolhida
+    fEquipe.addEventListener('change', () => { fDelegado.value = ''; });
 
     function closePanel() {
       fEmpresa.fechar(); seDelegado.fechar();
@@ -1083,6 +1174,8 @@
     document.getElementById('panelSave').addEventListener('click', async () => {
       if (!fTarefa.value.trim()) { fTarefa.focus(); return; }
       if (!ctx) { flash(erroInicial || 'Sem equipe: não é possível salvar.'); return; }
+      const equipeId = equipeDoPainel();
+      if (GESTOR && !equipeId) { fEquipe.focus(); flash('Escolha para qual analista é a tarefa.'); return; }
       const digitado = fDelegado.value.trim();
       const data = {
         tarefa: fTarefa.value.trim(),
@@ -1092,7 +1185,7 @@
         empresa: fEmpresa.valor(),
         requerente: fRequerente.value.trim(),
         prazo: fPrazo.value || today,
-        delegadoPara: ctx ? resolverDelegado(ctx, fDelegado.value) : SEM_DELEGADO,
+        delegadoPara: ctx ? resolverDelegado(ctx, fDelegado.value, equipeId) : SEM_DELEGADO,
         observacoes: fObservacoes.value.trim(),
         notificar: fNotificar.value.trim(),
       };
@@ -1107,7 +1200,7 @@
         Object.assign(anterior, data);
         if (mudou) registrarStatus(anterior, data.status, motivo);
       } else {
-        const nova = { id: nextId(), criadoEm: today, historico: [], ...data };
+        const nova = { id: nextId(), equipeId, criadoEm: today, historico: [], ...data };
         registrarStatus(nova, data.status, motivo);
         tasks.push(nova);
       }
@@ -1126,6 +1219,7 @@
     });
 
     render();
+    carregarExtrasEquipe();
     if (erroInicial) flash(erroInicial);
 
     // link vindo do Calendário (?tarefa=<id>): abre a tarefa para edição
@@ -1135,7 +1229,7 @@
     // atualiza com o que os colegas da equipe alteraram (a cada minuto e ao voltar para a aba)
     async function atualizarDoBanco() {
       if (!sync || pendentes || taskPanel.classList.contains('open') || document.hidden) return;
-      try { tasks = await sync.recarregar(); render(); } catch { /* tenta de novo no próximo ciclo */ }
+      try { tasks = await sync.recarregar(); render(); carregarExtrasEquipe(); } catch { /* tenta de novo no próximo ciclo */ }
     }
     setInterval(atualizarDoBanco, 60000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) atualizarDoBanco(); });

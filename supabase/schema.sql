@@ -1824,3 +1824,161 @@ alter table public.tarefas add constraint tarefas_historico_array check (jsonb_t
 alter table public.dados_equipe drop constraint if exists dados_equipe_colecao_check;
 alter table public.dados_equipe add constraint dados_equipe_colecao_check
   check (colecao in ('validacoes','arquivos','mapeamento','projetos','categorias','eventos','checklist'));
+
+
+-- =============================================================================
+-- 21. Feriados oficiais (federal, estadual e municipal): mesma lógica do calendário oficial (seção 18)
+--     * A rotina diária (scripts/ingestao-feriados.mjs) busca os feriados e pontos facultativos e grava
+--       cada um como RASCUNHO. Nada aparece para os usuários sem a aprovação do gestor fiscal.
+--     * Mudou a descrição na fonte = nova versão (a anterior fica 'substituido' quando a nova é aprovada).
+--       Mudou a data = rascunho novo na data nova; o gestor decide o antigo na revisão.
+--     * A decisão vira regra por feriado (esfera + UF + município + tipo + nome): os anos seguintes já
+--       chegam decididos. "Desfazer" apaga a regra.
+--     * feriados_locais diz quais municípios (e estados) a rotina busca. Os estados das empresas do AM PRO
+--       entram sozinhos; município precisa estar aqui (o espelho do AM PRO não traz município).
+--     Pode rodar de novo sem efeito.
+-- =============================================================================
+create table if not exists public.feriados_locais (
+  id           uuid primary key default gen_random_uuid(),
+  uf           char(2) not null check (uf ~ '^[A-Z]{2}$'),
+  municipio    text not null default '',                 -- '' = só o estado
+  codigo_ibge  text not null default '',                 -- '' = a rotina acha pelo nome
+  criado_por   uuid references public.perfis (id) on delete set null default auth.uid(),
+  criado_em    timestamptz not null default now(),
+  unique (uf, municipio)
+);
+insert into public.feriados_locais (uf, municipio, codigo_ibge, criado_por)
+values ('AM', 'Manaus', '1302603', null)
+on conflict (uf, municipio) do nothing;
+
+create table if not exists public.feriados_oficiais (
+  id            uuid primary key default gen_random_uuid(),
+  nome          text not null,
+  tipo          text not null check (tipo in ('feriado','ponto_facultativo')),
+  esfera        text not null check (esfera in ('federal','estadual','municipal')),
+  uf            text not null default '',                -- '' = nacional
+  municipio     text not null default '',                -- '' = todo o estado (ou nacional)
+  codigo_ibge   text not null default '',
+  data          date not null,
+  descricao     text,
+  fonte         text not null,
+  fonte_url     text,
+  versao        integer not null default 1,
+  status        text not null default 'rascunho'
+                  check (status in ('rascunho','aprovado','substituido','rejeitado')),
+  substitui_id  uuid references public.feriados_oficiais (id) on delete set null,
+  ingestao_id   uuid references public.obrigacoes_ingestoes (id) on delete set null,
+  aprovado_por  uuid references public.perfis (id) on delete set null,
+  aprovado_em   timestamptz,
+  criado_em     timestamptz not null default now(),
+  check ((esfera = 'federal') = (uf = '')),
+  check ((esfera = 'municipal') = (codigo_ibge <> '')),
+  unique (esfera, uf, codigo_ibge, tipo, nome, data, versao)
+);
+create index if not exists feriados_status_data_idx on public.feriados_oficiais (status, data);
+create index if not exists feriados_local_idx on public.feriados_oficiais (uf, codigo_ibge, data);
+
+create table if not exists public.feriados_regras (
+  chave        text primary key,
+  decisao      text not null check (decisao in ('aprovado','rejeitado')),
+  decidido_por uuid references public.perfis (id) on delete set null,
+  decidido_em  timestamptz not null default now()
+);
+
+create or replace function private.feriado_chave(p_esfera text, p_uf text, p_ibge text, p_tipo text, p_nome text)
+returns text language sql immutable set search_path = '' as $$
+  select p_esfera || '|' || coalesce(p_uf, '') || '|' || coalesce(p_ibge, '') || '|' || p_tipo || '|'
+         || lower(regexp_replace(btrim(p_nome), '\s+', ' ', 'g'))
+$$;
+
+-- Rascunho novo que casa com uma regra já nasce decidido.
+create or replace function private.feriado_aplicar_regra()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare r public.feriados_regras;
+begin
+  if new.status <> 'rascunho' then return new; end if;
+  select * into r from public.feriados_regras
+   where chave = private.feriado_chave(new.esfera, new.uf, new.codigo_ibge, new.tipo, new.nome);
+  if not found then return new; end if;
+  new.status := r.decisao;
+  if r.decisao = 'aprovado' then
+    new.aprovado_por := r.decidido_por; new.aprovado_em := now();
+    if new.substitui_id is not null then
+      update public.feriados_oficiais set status = 'substituido' where id = new.substitui_id and status = 'aprovado';
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists feriados_aplicar_regra on public.feriados_oficiais;
+create trigger feriados_aplicar_regra before insert on public.feriados_oficiais
+  for each row execute function private.feriado_aplicar_regra();
+
+-- Chamada pela tela depois de aprovar/rejeitar/desfazer: grava a regra e decide os rascunhos dos meses seguintes.
+-- p_decisao: 'aprovado' | 'rejeitado' | 'rascunho' (= desfazer: apaga a regra).
+create or replace function public.feriados_gravar_regras(p_ids uuid[], p_decisao text)
+returns integer language plpgsql security definer set search_path = '' as $$
+declare k record; ch text; replicadas integer := 0; n integer; prox date := (date_trunc('month', current_date) + interval '1 month')::date;
+begin
+  if not private.tem_papel_em_alguma_equipe(array['gestor_fiscal']) then
+    raise exception 'Só o gestor fiscal altera os feriados oficiais' using errcode = '42501';
+  end if;
+  if p_decisao not in ('aprovado','rejeitado','rascunho') then raise exception 'Decisão inválida' using errcode = '22023'; end if;
+  for k in select distinct f.esfera, f.uf, f.codigo_ibge, f.tipo, f.nome from public.feriados_oficiais f where f.id = any(p_ids) loop
+    ch := private.feriado_chave(k.esfera, k.uf, k.codigo_ibge, k.tipo, k.nome);
+    if p_decisao = 'rascunho' then
+      delete from public.feriados_regras where chave = ch;
+      continue;
+    end if;
+    insert into public.feriados_regras (chave, decisao, decidido_por) values (ch, p_decisao, auth.uid())
+      on conflict (chave) do update set decisao = excluded.decisao, decidido_por = excluded.decidido_por, decidido_em = now();
+    update public.feriados_oficiais f
+       set status = p_decisao,
+           aprovado_por = case when p_decisao = 'aprovado' then auth.uid() end,
+           aprovado_em = case when p_decisao = 'aprovado' then now() end
+     where f.status = 'rascunho' and f.data >= prox
+       and private.feriado_chave(f.esfera, f.uf, f.codigo_ibge, f.tipo, f.nome) = ch;
+    get diagnostics n = row_count; replicadas := replicadas + n;
+  end loop;
+  return replicadas;
+end $$;
+revoke all on function public.feriados_gravar_regras(uuid[], text) from public, anon;
+grant execute on function public.feriados_gravar_regras(uuid[], text) to authenticated;
+
+-- RLS: aprovados para todos os logados; rascunhos, rejeitados, regras e locais só para o gestor fiscal.
+alter table public.feriados_oficiais enable row level security;
+drop policy if exists feriados_select on public.feriados_oficiais;
+drop policy if exists feriados_update on public.feriados_oficiais;
+create policy feriados_select on public.feriados_oficiais for select to authenticated
+  using (status = 'aprovado' or private.tem_papel_em_alguma_equipe(array['gestor_fiscal']));
+create policy feriados_update on public.feriados_oficiais for update to authenticated
+  using (private.tem_papel_em_alguma_equipe(array['gestor_fiscal']))
+  with check (private.tem_papel_em_alguma_equipe(array['gestor_fiscal']));
+revoke insert, update, delete on public.feriados_oficiais from authenticated;
+grant  select on public.feriados_oficiais to authenticated;
+grant  update (status, aprovado_por, aprovado_em) on public.feriados_oficiais to authenticated;
+grant  all on public.feriados_oficiais to service_role;
+
+alter table public.feriados_regras enable row level security;
+drop policy if exists feriados_regras_select on public.feriados_regras;
+create policy feriados_regras_select on public.feriados_regras for select to authenticated
+  using (private.tem_papel_em_alguma_equipe(array['gestor_fiscal']));
+revoke all on public.feriados_regras from public, anon, authenticated;
+grant select on public.feriados_regras to authenticated;
+grant all on public.feriados_regras to service_role;
+
+alter table public.feriados_locais enable row level security;
+drop policy if exists feriados_locais_select on public.feriados_locais;
+drop policy if exists feriados_locais_insert on public.feriados_locais;
+drop policy if exists feriados_locais_delete on public.feriados_locais;
+create policy feriados_locais_select on public.feriados_locais for select to authenticated using (true);
+create policy feriados_locais_insert on public.feriados_locais for insert to authenticated
+  with check (private.tem_papel_em_alguma_equipe(array['gestor_fiscal']));
+create policy feriados_locais_delete on public.feriados_locais for delete to authenticated
+  using (private.tem_papel_em_alguma_equipe(array['gestor_fiscal']));
+revoke update on public.feriados_locais from authenticated;
+grant select, insert, delete on public.feriados_locais to authenticated;
+grant all on public.feriados_locais to service_role;
+
+drop trigger if exists auditoria on public.feriados_oficiais;
+create trigger auditoria after insert or update or delete on public.feriados_oficiais
+  for each row execute function private.registrar_auditoria();

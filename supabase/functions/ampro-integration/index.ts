@@ -7,6 +7,7 @@ import { tratarEntregas } from './deliveries.ts';
 //   POST /ampro-integration/mirror    AM PRO -> Tax Manager: snapshot operacional de uma equipe e competência
 //   GET  /ampro-integration/calendar  Tax Manager -> AM PRO: calendário fiscal aprovado de uma competência
 //   GET  /ampro-integration/validations  Tax Manager -> AM PRO: validações e achados de uma equipe e competência
+//   GET  /ampro-integration/holidays  Tax Manager -> AM PRO: feriados aprovados de um ano (federal, estadual, municipal)
 //
 // Autenticação: Authorization: Bearer <segredo dedicado da integração> (NÃO é um JWT do Supabase).
 // Por isso a função é publicada com verify_jwt = false (supabase/config.toml) e valida o segredo aqui:
@@ -143,6 +144,17 @@ export function eventoDoCalendario(o: Record<string, unknown>) {
   };
 }
 
+const ESFERA_FERIADO: Record<string, string> = { federal: 'federal', estadual: 'state', municipal: 'municipal' };
+export function feriadoParaAmPro(f: Record<string, unknown>) {
+  return {
+    id: String(f.id), name: String(f.nome), kind: f.tipo === 'ponto_facultativo' ? 'optional' : 'holiday',
+    sphere: ESFERA_FERIADO[String(f.esfera)] ?? String(f.esfera), state: str(f.uf) || null, city: str(f.municipio) || null,
+    ibgeCode: str(f.codigo_ibge) || null, date: String(f.data).slice(0, 10),
+    status: f.status === 'aprovado' ? 'approved' : 'superseded', version: Number(f.versao),
+    replacesId: f.substitui_id ? String(f.substitui_id) : null, sourceUrl: String(f.fonte_url ?? ''),
+  };
+}
+
 const STATUS_VALIDACAO: Record<string, string> = {
   pendente: 'pending', andamento: 'in_progress', impedimento: 'impediment', concluida: 'done', cancelada: 'cancelled',
 };
@@ -209,8 +221,8 @@ export async function tratar(req: Request, criarCliente: () => Promise<Cliente> 
 
   const url = new URL(req.url);
   const rota = url.pathname.replace(/\/+$/, '').split('/').pop() ?? '';
-  const metodos: Record<string, string> = { mirror: 'POST', calendar: 'GET', validations: 'GET', tasks: 'GET', deliveries: 'POST', 'refresh-requests': 'GET', 'refresh-result': 'POST' };
-  if (!(rota in metodos)) return erro(404, 'not_found', 'Rota inexistente. Use /mirror, /calendar, /validations, /tasks ou /deliveries.');
+  const metodos: Record<string, string> = { mirror: 'POST', calendar: 'GET', validations: 'GET', holidays: 'GET', tasks: 'GET', deliveries: 'POST', 'refresh-requests': 'GET', 'refresh-result': 'POST' };
+  if (!(rota in metodos)) return erro(404, 'not_found', 'Rota inexistente. Use /mirror, /calendar, /validations, /holidays, /tasks ou /deliveries.');
   if (req.method !== metodos[rota]) return erro(405, 'method_not_allowed', `Use ${metodos[rota]} em /${rota}.`);
 
   const cab = req.headers.get('authorization') ?? '';
@@ -308,6 +320,32 @@ export async function tratar(req: Request, criarCliente: () => Promise<Cliente> 
       await registrar(500, time);
       return erro(500, 'internal_error', 'Falha ao ler as validações.'); // nunca lista vazia para mascarar falha
     }
+  }
+
+  if (rota === 'holidays') {
+    // GET /holidays?year=AAAA[&state=UF][&city=Nome]: federal sempre; com state, só os estaduais/municipais dessa UF;
+    // com city, só os municipais desse município (sem acento e sem diferenciar maiúsculas).
+    const ano = url.searchParams.get('year') ?? '';
+    const uf = (url.searchParams.get('state') ?? '').trim().toUpperCase();
+    const cidade = normNome(url.searchParams.get('city'));
+    if (!/^\d{4}$/.test(ano)) { await registrar(400); return erro(400, 'invalid_payload', 'year é obrigatório no formato AAAA.'); }
+    if (uf && !/^[A-Z]{2}$/.test(uf)) { await registrar(400); return erro(400, 'invalid_payload', 'state deve ser a sigla da UF (ex.: AM).'); }
+    if (cidade && !uf) { await registrar(400); return erro(400, 'invalid_payload', 'Informe state junto com city.'); }
+    const linhas: Record<string, unknown>[] = [];
+    for (let pagina = 0; ; pagina++) {
+      let q = sb.from('feriados_oficiais')
+        .select('id, nome, tipo, esfera, uf, municipio, codigo_ibge, data, versao, status, substitui_id, fonte_url')
+        .in('status', ['aprovado', 'substituido']).gte('data', `${ano}-01-01`).lt('data', `${Number(ano) + 1}-01-01`);
+      if (uf) q = q.in('uf', ['', uf]);
+      const { data, error } = await q.order('data', { ascending: true }).order('id', { ascending: true })
+        .range(pagina * PAGINA, pagina * PAGINA + PAGINA - 1);
+      if (error) { await registrar(500); return erro(500, 'internal_error', 'Falha ao ler os feriados.'); } // nunca lista vazia para mascarar falha
+      linhas.push(...(data ?? []));
+      if ((data ?? []).length < PAGINA) break;
+    }
+    const filtradas = cidade ? linhas.filter((f) => f.esfera !== 'municipal' || normNome(f.municipio) === cidade) : linhas;
+    await registrar(200, null, filtradas.length);
+    return resp(200, { schemaVersion: 1, year: Number(ano), holidays: filtradas.map(feriadoParaAmPro) });
   }
 
   // GET /calendar?competence=AAAA-MM

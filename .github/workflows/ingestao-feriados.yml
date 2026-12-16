@@ -1,0 +1,41 @@
+name: Ingestão de feriados
+
+# Busca os feriados e pontos facultativos federais, dos estados e dos municípios cadastrados (Administração › Feriados)
+# e grava RASCUNHOS no Supabase. Nada vai para o calendário dos usuários sem aprovação do gestor fiscal.
+# Mesma lógica da "Ingestão do calendário oficial". Requer os Secrets SUPABASE_URL e SUPABASE_SERVICE_KEY.
+on:
+  schedule:
+    - cron: '10 9 * * *'   # todo dia, 06:10 em Brasília (logo depois do calendário oficial)
+  workflow_dispatch:
+    inputs:
+      ano: { description: 'Ano (opcional; vazio = ano atual e o próximo)', required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  ingestao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Teste do leitor
+        run: node scripts/ingestao-feriados.test.mjs
+      - name: Ano informado
+        if: ${{ inputs.ano != '' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: node scripts/ingestao-feriados.mjs --ano "${{ inputs.ano }}" --enviar
+      - name: Ano atual e o próximo
+        if: ${{ inputs.ano == '' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          y=$(date +%Y)
+          node scripts/ingestao-feriados.mjs --ano "$y" --enviar
+          # O ano seguinte só existe quando a fonte publicar; a ausência não é erro.
+          node scripts/ingestao-feriados.mjs --ano "$((y+1))" --enviar || echo "Feriados de $((y+1)) ainda não publicados."

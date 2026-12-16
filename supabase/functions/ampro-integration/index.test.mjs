@@ -1,7 +1,7 @@
 // node --experimental-strip-types supabase/functions/ampro-integration/index.test.mjs
 // O SQL (idempotência, 409, RLS) é testado no Postgres; aqui: contrato HTTP, validação e calendário.
 import assert from 'node:assert/strict';
-import { validacaoParaAmPro, indiceDeEmpresas, validarEspelho, hashDoSegredo, intervaloDaCompetencia, eventoDoCalendario, tratar, MAX_BYTES, LIMITE_POR_MINUTO } from './index.ts';
+import { validacaoParaAmPro, feriadoParaAmPro, indiceDeEmpresas, validarEspelho, hashDoSegredo, intervaloDaCompetencia, eventoDoCalendario, tratar, MAX_BYTES, LIMITE_POR_MINUTO } from './index.ts';
 
 const REV = 'a'.repeat(64);
 const espelho = (extra = {}) => ({
@@ -244,6 +244,47 @@ const json = (r) => r.json();
   const r = await chamar(db, 'GET', 'calendar', { segredo: SEGREDO, query: '?competence=2026-09' });
   assert.equal(r.status, 429);
   assert.equal((await chamar(db, 'GET', 'calendar', { segredo: SEGREDO_BETA, query: '?competence=2026-09' })).status, 200); // outra credencial não é afetada
+}
+
+{ // GET /holidays
+  const F = (id, o) => ({ id, tipo: 'feriado', esfera: 'federal', uf: '', municipio: '', codigo_ibge: '', versao: 1, status: 'aprovado', substitui_id: null, fonte_url: 'https://f', ...o });
+  const feriados_oficiais = [
+    F('h1', { nome: 'Natal', data: '2026-12-25' }),
+    F('h2', { nome: 'Carnaval', tipo: 'ponto_facultativo', data: '2026-02-16' }),
+    F('h3', { nome: 'Aniversário do Amazonas', esfera: 'estadual', uf: 'AM', data: '2026-09-05' }),
+    F('h4', { nome: 'Aniversário de Manaus', esfera: 'municipal', uf: 'AM', municipio: 'Manaus', codigo_ibge: '1302603', data: '2026-10-24', versao: 2, substitui_id: 'h0' }),
+    F('h0', { nome: 'Aniversário de Manaus', esfera: 'municipal', uf: 'AM', municipio: 'Manaus', codigo_ibge: '1302603', data: '2026-10-24', status: 'substituido' }),
+    F('h5', { nome: 'Feriado Municipal', esfera: 'municipal', uf: 'AM', municipio: 'Parintins', codigo_ibge: '1303403', data: '2026-07-16' }),
+    F('h6', { nome: 'Revolução Farroupilha', esfera: 'estadual', uf: 'RS', data: '2026-09-20' }),
+    F('r1', { nome: 'Rascunho', data: '2026-03-01', status: 'rascunho' }),
+    F('r2', { nome: 'Rejeitado', data: '2026-03-02', status: 'rejeitado' }),
+    F('y1', { nome: 'Ano Novo', data: '2027-01-01' }),
+  ];
+  const db = await novo({ tabelas: { feriados_oficiais } });
+  const get = async (query) => chamar(db, 'GET', 'holidays', { segredo: SEGREDO, query });
+  assert.equal((await get('')).status, 400);                                     // year obrigatório
+  assert.equal((await get('?year=26')).status, 400);
+  assert.equal((await get('?year=2026&state=Amazonas')).status, 400);
+  assert.equal((await get('?year=2026&city=Manaus')).status, 400);                // city sem state
+  assert.equal((await chamar(db, 'POST', 'holidays', { segredo: SEGREDO, corpo: {} })).status, 405);
+  assert.equal((await chamar(db, 'GET', 'holidays', { query: '?year=2026' })).status, 401);
+
+  const todos = await json(await get('?year=2026'));
+  assert.equal(todos.year, 2026);
+  assert.deepEqual(todos.holidays.map((h) => h.id), ['h2', 'h5', 'h3', 'h6', 'h0', 'h4', 'h1']); // ano, ordenado; sem rascunho/rejeitado/outro ano
+  const am = await json(await get('?year=2026&state=am'));
+  assert.deepEqual(am.holidays.map((h) => h.id), ['h2', 'h5', 'h3', 'h0', 'h4', 'h1']);             // sem RS
+  const manaus = await json(await get('?year=2026&state=AM&city=manaus'));
+  assert.deepEqual(manaus.holidays.map((h) => h.id), ['h2', 'h3', 'h0', 'h4', 'h1']);               // sem Parintins
+  assert.deepEqual(manaus.holidays.find((h) => h.id === 'h4'), {
+    id: 'h4', name: 'Aniversário de Manaus', kind: 'holiday', sphere: 'municipal', state: 'AM', city: 'Manaus', ibgeCode: '1302603',
+    date: '2026-10-24', status: 'approved', version: 2, replacesId: 'h0', sourceUrl: 'https://f' });
+  assert.deepEqual(feriadoParaAmPro(feriados_oficiais[1]), {
+    id: 'h2', name: 'Carnaval', kind: 'optional', sphere: 'federal', state: null, city: null, ibgeCode: null,
+    date: '2026-02-16', status: 'approved', version: 1, replacesId: null, sourceUrl: 'https://f' });
+  assert.deepEqual((await json(await get('?year=2030'))).holidays, []);                             // vazio legítimo
+  db.falhaEm = 'select:feriados_oficiais';
+  assert.equal((await get('?year=2026')).status, 500);                                              // falha NÃO vira lista vazia
 }
 
 console.log('ok');

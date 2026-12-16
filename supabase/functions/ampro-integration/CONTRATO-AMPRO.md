@@ -254,6 +254,25 @@ HTTP 200:
 - Sugestão de cache no AM PRO, no mesmo padrão do calendário: `data/integrations/tax-manager/validations/<team>/AAAA-MM.json`, com `competence`, `team` e `syncedAt`. Falha de rede ou validação preserva o cache anterior.
 - Frequência sugerida: de hora em hora, junto com o calendário, para a competência vigente e a anterior.
 
+## 4.1.1 Consultar feriados (Tax Manager → AM PRO, v1)
+
+```
+GET <URL_BASE>/holidays?year=2026&state=AM&city=Manaus
+```
+
+- `year` obrigatório (AAAA). `state` opcional (UF); sem ele vêm os feriados de todos os lugares buscados. `city` só com `state`, comparado sem acento e sem diferenciar maiúsculas.
+- Só saem feriados **aprovados** em Administração › Feriados, mais as versões antigas (`superseded`), como no calendário.
+
+```json
+{ "schemaVersion": 1, "year": 2026, "holidays": [
+  { "id": "uuid", "name": "Aniversário de Manaus", "kind": "holiday", "sphere": "municipal", "state": "AM", "city": "Manaus",
+    "ibgeCode": "1302603", "date": "2026-10-24", "status": "approved", "version": 1, "replacesId": null, "sourceUrl": "https://…" } ] }
+```
+
+- `kind`: `holiday` (feriado) ou `optional` (ponto facultativo). `sphere`: `federal`, `state` ou `municipal`. `state`, `city` e `ibgeCode` são `null` no federal.
+- `holidays: []` = consulta funcionou e não há feriado aprovado. Falha de leitura devolve 500, nunca lista vazia.
+- Para contar dias úteis, use só `approved`; decidir se ponto facultativo conta é de quem consome.
+
 ## 4.2 Exibir o calendário aprovado no AM PRO
 
 O endpoint `/calendar` já responde e o AM PRO já guarda o cache. O que falta é mostrar:

@@ -18,7 +18,13 @@
   <link rel="stylesheet" href="css/seletor-empresa.css" />
   <style>#paneObr .inline-form button.btn-primary { width: auto; padding: 0.6rem 1.1rem; font-size: 0.9rem; }
   #paneObr .inline-form > .form-row { flex: 1 1 200px; }
-  #paneObr .field-hint { margin: 0.6rem 0 0; }</style>
+  #paneObr .field-hint { margin: 0.6rem 0 0; }
+  #paneFer .inline-form button.btn-primary, #paneFer .inline-form button.btn-new { width: auto; padding: 0.6rem 1.1rem; font-size: 0.9rem; }
+  #paneFer .inline-form > .form-row { flex: 1 1 180px; }
+  #paneFer .field-hint { margin: 0.6rem 0 0; }
+  #paneFer td[data-label="Data"], #paneFer td[data-label="Esfera"], #paneFer td[data-label="Local"], #paneFer td[data-label="Situação"] { white-space: nowrap; }
+  #ferLocais { display: flex; flex-wrap: wrap; gap: 0.4rem; list-style: none; padding: 0; margin: 0.6rem 0 0; }
+  #ferLocais li { display: inline-flex; align-items: center; gap: 0.3rem; border: 1px solid var(--border, #ddd); border-radius: 999px; padding: 0.2rem 0.4rem 0.2rem 0.7rem; font-size: 0.85rem; }</style>
 </head>
 <body>
   <nav class="topnav">
@@ -81,6 +87,7 @@
       <button type="button" role="tab" id="tabEmp" aria-selected="false" aria-controls="paneEmp">Empresas</button>
       <button type="button" role="tab" id="tabChk" aria-selected="false" aria-controls="paneChk">Check List</button>
       <button type="button" role="tab" id="tabObr" aria-selected="false" aria-controls="paneObr">Calendário oficial</button>
+      <button type="button" role="tab" id="tabFer" aria-selected="false" aria-controls="paneFer">Feriados</button>
     </div>
 
     <section id="paneCat" role="tabpanel" aria-labelledby="tabCat">
@@ -166,6 +173,44 @@
         </table>
       </div>
     </section>
+
+    <section id="paneFer" role="tabpanel" aria-labelledby="tabFer" hidden>
+      <div class="form-card">
+        <h3>Feriados — revisão</h3>
+        <p>Todo dia o sistema busca os feriados e pontos facultativos federais, dos estados e dos municípios abaixo e cria <strong>rascunhos</strong>.
+           Só o que for aprovado aqui aparece no Calendário de todos. O que você aprova ou rejeita fica gravado e vale para os anos seguintes:
+           o mesmo feriado do mesmo lugar já chega decidido. Use <em>Desfazer</em> para voltar a revisar. Se a fonte mudar a descrição, chega uma nova versão.</p>
+        <div class="inline-form">
+          <div class="form-row"><label for="ferAno">Ano</label><input type="text" id="ferAno" inputmode="numeric" maxlength="4" autocomplete="off" /></div>
+          <div class="form-row"><label for="ferFiltro">Mostrar</label>
+            <select id="ferFiltro"><option value="rascunho">Aguardando revisão</option><option value="aprovado">Aprovados</option><option value="rejeitado">Rejeitados</option><option value="">Todos</option></select></div>
+          <div class="form-row"><label for="ferEsfera">Esfera</label>
+            <select id="ferEsfera"><option value="">Todas</option><option value="federal">Federal</option><option value="estadual">Estadual</option><option value="municipal">Municipal</option></select></div>
+          <div class="form-row"><label for="ferBusca">Buscar</label><input type="text" id="ferBusca" placeholder="Ex: Carnaval, Manaus" autocomplete="off" /></div>
+          <button type="button" class="btn-primary" id="ferAprovarTodos">Aprovar todos os exibidos</button>
+        </div>
+        <p class="field-hint" id="ferResumo" aria-live="polite"></p>
+        <p class="field-hint" id="ferMsg" aria-live="polite"></p>
+      </div>
+      <div class="table-card">
+        <table class="data-table cad-table">
+          <thead><tr><th>Data</th><th>Feriado</th><th>Esfera</th><th>Local</th><th>Situação</th><th></th></tr></thead>
+          <tbody id="ferRows"></tbody>
+        </table>
+      </div>
+      <div class="form-card">
+        <h3>Lugares buscados</h3>
+        <p>Os feriados federais e os dos estados das empresas do AM PRO entram sempre. Os municipais só entram para os municípios desta lista.
+           Um lugar novo aparece a partir da próxima busca diária.</p>
+        <form class="inline-form" id="formFerLocal">
+          <div class="form-row"><label for="ferLocalUf">UF</label><input type="text" id="ferLocalUf" maxlength="2" placeholder="AM" autocomplete="off" required /></div>
+          <div class="form-row"><label for="ferLocalMun">Município</label><input type="text" id="ferLocalMun" maxlength="120" placeholder="Ex: Parintins (vazio = só o estado)" autocomplete="off" /></div>
+          <button type="submit" class="btn-new">+ Incluir lugar</button>
+        </form>
+        <p class="field-hint" id="ferLocalMsg" aria-live="polite"></p>
+        <ul id="ferLocais"></ul>
+      </div>
+    </section>
   </main>
 
   <script type="module">
@@ -176,13 +221,15 @@
     import { criarSeletorPessoa } from './js/seletor-empresa.js';
     import { categorias, salvarCategorias, adicionarCategoria, empresas, salvarEmpresas,
              carregar, checklistPadrao, salvarChecklistPadrao, CHECKLIST_PADRAO } from './js/dados-teste.js';
-    import { listarObrigacoes, contarPorStatus, mudarStatus } from './js/obrigacoes-db.js';
+    import { listarObrigacoes, contarPorStatus, mudarStatus, atualizarOficiais } from './js/obrigacoes-db.js';
+    import { listarFeriados, contarFeriadosPorStatus, mudarStatusFeriados, localDoFeriado,
+             listarLocais, incluirLocal, removerLocal } from './js/feriados-db.js';
 
     await iniciarShell();
     await sincronizarEmpresasAmPro(createSupabaseClient(true));
 
     // ---------- abas ----------
-    const abas = { cat: ['tabCat', 'paneCat'], emp: ['tabEmp', 'paneEmp'], chk: ['tabChk', 'paneChk'], obr: ['tabObr', 'paneObr'] };
+    const abas = { cat: ['tabCat', 'paneCat'], emp: ['tabEmp', 'paneEmp'], chk: ['tabChk', 'paneChk'], obr: ['tabObr', 'paneObr'], fer: ['tabFer', 'paneFer'] };
     function mostrar(qual) {
       Object.entries(abas).forEach(([k, [t, p]]) => {
         document.getElementById(t).setAttribute('aria-selected', String(k === qual));
@@ -194,6 +241,7 @@
     if (location.hash === '#emp') mostrar('emp');
     if (location.hash === '#obr') mostrar('obr');
     if (location.hash === '#chk') mostrar('chk');
+    if (location.hash === '#fer') mostrar('fer');
 
     const svg = (d) => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
     const LIXEIRA = '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>';
@@ -438,9 +486,132 @@
     document.getElementById('obrBusca').addEventListener('input', desenharObrigacoes);
     ['obrFiltro', 'obrMes'].forEach(id => document.getElementById(id).addEventListener('change', recarregar));
 
+    // ---------- feriados: revisão dos rascunhos (banco) ----------
+    const ESFERA = { federal: 'Federal', estadual: 'Estadual', municipal: 'Municipal' };
+    const SIT_F = { rascunho: 'Aguardando revisão', aprovado: 'Aprovado', rejeitado: 'Rejeitado', substituido: 'Substituído' };
+    document.getElementById('ferAno').value = String(hoje.getFullYear());
+    let feriados = [];
+    let seqFer = 0;
+    const curta = (t) => (t.length > 110 ? t.slice(0, 107).trimEnd() + '…' : t);
+    const msgFer = (t) => { document.getElementById('ferMsg').textContent = t; };
+
+    function feriadosExibidos() {
+      const q = norm(document.getElementById('ferBusca').value);
+      const esf = document.getElementById('ferEsfera').value;
+      return feriados.filter(f => (!esf || f.esfera === esf)
+        && (!q || norm(`${f.nome} ${f.descricao || ''} ${localDoFeriado(f)}`).includes(q)));
+    }
+    function desenharFeriados() {
+      const lista = feriadosExibidos();
+      document.getElementById('ferAprovarTodos').disabled = !lista.some(f => f.status === 'rascunho');
+      document.getElementById('ferRows').innerHTML = lista.map(f => `
+        <tr data-id="${esc(f.id)}">
+          <td data-label="Data">${brData(f.data)}</td>
+          <td class="col-main">${esc(f.nome)}${f.tipo === 'ponto_facultativo' ? ' <small class="muted">(ponto facultativo)</small>' : ''}
+            ${f.descricao || f.versao > 1 ? `<br><small class="muted" title="${esc(f.descricao || '')}">${esc(curta(f.descricao || ''))}${f.versao > 1 ? ` · versão ${f.versao}` : ''}</small>` : ''}</td>
+          <td data-label="Esfera">${ESFERA[f.esfera] || esc(f.esfera)}</td>
+          <td data-label="Local">${esc(localDoFeriado(f))}</td>
+          <td data-label="Situação">${SIT_F[f.status] || esc(f.status)}</td>
+          <td class="col-actions">
+            ${f.status !== 'aprovado' ? '<button type="button" class="btn-outline" data-acao="aprovado">Aprovar</button>' : ''}
+            ${f.status === 'rascunho' ? '<button type="button" class="btn-outline" data-acao="rejeitado">Rejeitar</button>' : ''}
+            ${f.status === 'aprovado' ? '<button type="button" class="btn-outline" data-acao="rascunho">Desfazer</button>' : ''}
+          </td>
+        </tr>`).join('') || '<tr><td colspan="6" class="muted">Nada nesta lista.</td></tr>';
+    }
+    async function recarregarFeriados() {
+      const minha = ++seqFer;
+      const status = document.getElementById('ferFiltro').value;
+      const ano = String(document.getElementById('ferAno').value || '').trim();
+      document.getElementById('ferRows').innerHTML = '<tr><td colspan="6" class="muted">Carregando…</td></tr>';
+      try {
+        const [lista, cont] = await Promise.all([listarFeriados({ status, periodo: ano }), contarFeriadosPorStatus(ano)]);
+        if (minha !== seqFer) return;
+        feriados = lista;
+        document.getElementById('ferResumo').textContent =
+          `Neste ano: ${cont.rascunho} aguardando revisão · ${cont.aprovado} aprovados · ${cont.rejeitado} rejeitados.`;
+        desenharFeriados();
+      } catch (e) {
+        if (minha !== seqFer) return;
+        feriados = [];
+        document.getElementById('ferRows').innerHTML = '<tr><td colspan="6" class="muted">Não foi possível carregar os feriados.</td></tr>';
+        msgFer(`Erro ao consultar o banco: ${e.message || e}`);
+      }
+    }
+    async function mudarFeriados(lista, status) {
+      if (!lista.length) return;
+      msgFer('Salvando…');
+      try {
+        const { alteradas: n, replicadas, regraErro } = await mudarStatusFeriados(lista, status);
+        let texto = n === lista.length
+          ? `${n} ${n === 1 ? 'feriado' : 'feriados'}: ${SIT_F[status].toLowerCase()}.`
+          : `Só ${n} de ${lista.length} foram alterados. Seu usuário precisa ser gestor fiscal de uma equipe para aprovar ou rejeitar.`;
+        if (n && status === 'rascunho') texto += ' A regra automática desses feriados foi removida: os próximos anos voltam a pedir revisão.';
+        else if (n && regraErro) texto += ' Atenção: a decisão não ficou gravada para os próximos anos (' + regraErro + ').';
+        else if (n) texto += replicadas ? ` Decisão gravada: ${replicadas} ${replicadas === 1 ? 'data futura já ficou' : 'datas futuras já ficaram'} ${status === 'aprovado' ? 'aprovada' + (replicadas === 1 ? '' : 's') : 'rejeitada' + (replicadas === 1 ? '' : 's')}, e as novas seguem a mesma regra.` : ' Decisão gravada: os próximos anos seguem a mesma regra.';
+        msgFer(texto);
+        atualizarOficiais().catch(() => {}); // renova o cache do Calendário
+      } catch (e) { msgFer(`Não foi possível salvar: ${e.message || e}`); }
+      recarregarFeriados();
+    }
+    document.getElementById('ferRows').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-acao]');
+      if (!b) return;
+      const f = feriados.find(x => x.id === b.closest('tr').dataset.id);
+      if (f) mudarFeriados([f], b.dataset.acao);
+    });
+    document.getElementById('ferAprovarTodos').addEventListener('click', () => {
+      mudarFeriados(feriadosExibidos().filter(f => f.status === 'rascunho'), 'aprovado');
+    });
+    ['ferBusca'].forEach(id => document.getElementById(id).addEventListener('input', desenharFeriados));
+    document.getElementById('ferEsfera').addEventListener('change', desenharFeriados);
+    document.getElementById('ferFiltro').addEventListener('change', recarregarFeriados);
+    document.getElementById('ferAno').addEventListener('change', () => {
+      const a = document.getElementById('ferAno');
+      if (!/^\d{4}$/.test(a.value.trim())) a.value = String(hoje.getFullYear());
+      recarregarFeriados();
+    });
+
+    // lugares buscados
+    const msgLocal = (t) => { document.getElementById('ferLocalMsg').textContent = t; };
+    async function desenharLocais() {
+      try {
+        const locais = await listarLocais();
+        document.getElementById('ferLocais').innerHTML = locais.map(l => `
+          <li data-id="${esc(l.id)}">${esc(l.municipio ? `${l.municipio}/${l.uf}` : `${l.uf} (só o estado)`)}
+            <button type="button" class="icon-btn danger" data-remover title="Remover" aria-label="Remover ${esc(l.municipio || l.uf)}">${svg(LIXEIRA)}</button></li>`).join('')
+          || '<li class="muted">Nenhum lugar cadastrado.</li>';
+      } catch (e) { msgLocal(`Não foi possível carregar os lugares: ${e.message || e}`); }
+    }
+    document.getElementById('formFerLocal').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const uf = document.getElementById('ferLocalUf').value.trim().toUpperCase();
+      const mun = document.getElementById('ferLocalMun').value.replace(/\s+/g, ' ').trim();
+      if (!/^[A-Z]{2}$/.test(uf)) { msgLocal('Informe a UF com duas letras (ex.: AM).'); return; }
+      try {
+        await incluirLocal(uf, mun);
+        msgLocal(`${mun ? `${mun}/${uf}` : uf} incluído. Os feriados chegam como rascunho na próxima busca diária.`);
+        document.getElementById('ferLocalMun').value = '';
+      } catch (err) {
+        msgLocal(err.code === '23505' ? 'Esse lugar já está na lista.' : `Não foi possível incluir (precisa ser gestor fiscal): ${err.message || err}`);
+      }
+      desenharLocais();
+    });
+    document.getElementById('ferLocais').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-remover]');
+      if (!b) return;
+      try {
+        const n = await removerLocal(b.closest('li').dataset.id);
+        msgLocal(n ? 'Lugar removido. Os feriados já gravados dele continuam como estão.' : 'Não foi removido: só o gestor fiscal altera a lista.');
+      } catch (err) { msgLocal(`Não foi possível remover: ${err.message || err}`); }
+      desenharLocais();
+    });
+
     desenharCategorias();
     desenharEmpresas();
     recarregar();
+    recarregarFeriados();
+    desenharLocais();
   </script>
 </body>
 </html>

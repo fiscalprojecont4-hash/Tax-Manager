@@ -5,6 +5,7 @@
 
 import { supabase } from './supabase-client.js';
 import { salvarEventosOficiais } from './dados-teste.js';
+import { feriadosAprovados, localDoFeriado } from './feriados-db.js';
 
 const COLUNAS = 'id,titulo,orgao,esfera,uf,vencimento,descricao,fonte_url,versao,status,substitui_id';
 const TAM = 1000; // limite de linhas por consulta do PostgREST
@@ -89,7 +90,7 @@ export async function mudarStatus(lista, status) {
   return { alteradas, replicadas, regraErro };
 }
 
-/** Busca as aprovadas (ano anterior em diante) e guarda no cache local usado pelo Calendário e pelos relatórios. */
+/** Busca as aprovadas e os feriados aprovados (ano anterior em diante) e guarda no cache local usado pelo Calendário e pelos relatórios. */
 export async function atualizarOficiais() {
   const desde = `${new Date().getFullYear() - 1}-01-01`;
   const linhas = await paginar(() => supabase.from('obrigacoes_oficiais')
@@ -97,6 +98,12 @@ export async function atualizarOficiais() {
   const eventos = {};
   linhas.forEach(o => {
     (eventos[o.vencimento] = eventos[o.vencimento] || []).push({ title: `${o.orgao} — ${o.titulo}`, type: 'oficial', descricao: o.descricao, fonte: o.fonte_url });
+  });
+  // Feriados aprovados entram no mesmo cache. Se a leitura falhar, as obrigações seguem sendo gravadas.
+  const feriados = await feriadosAprovados(desde).catch(() => []);
+  feriados.forEach(f => {
+    const rotulo = f.tipo === 'ponto_facultativo' ? 'Ponto facultativo' : 'Feriado';
+    (eventos[f.data] = eventos[f.data] || []).push({ title: `${rotulo} — ${f.nome} (${localDoFeriado(f)})`, type: 'oficial', descricao: f.descricao, fonte: f.fonte_url });
   });
   salvarEventosOficiais(eventos);
   return eventos;
